@@ -1,13 +1,13 @@
 # CIP Design Reference
 
-Corporate Identity Program design with 50+ deliverables, 20 styles, 20 industries. Generate mockups with Gemini Nano Banana (Flash/Pro).
+Corporate Identity Program design with 50+ deliverables, 20 styles, 20 industries. Generate mockups with ChatGPT (OpenAI), or paste-ready ChatGPT prompts.
 
 ## Scripts
 
 | Script | Purpose |
 |--------|---------|
 | `scripts/cip/search.py` | Search deliverables, styles, industries; generate CIP briefs |
-| `scripts/cip/generate.py` | Generate CIP mockups with Gemini (Flash/Pro) |
+| `scripts/cip/generate.py` | Generate CIP mockups with ChatGPT (OpenAI), or paste-ready prompts |
 | `scripts/cip/render-html.py` | Render HTML presentation from CIP mockups |
 | `scripts/cip/core.py` | BM25 search engine for CIP data |
 
@@ -38,14 +38,17 @@ python3 scripts/cip/search.py "office reception" --domain mockup
 ### Generate Mockups
 
 ```bash
-# With logo (RECOMMENDED - uses image editing)
+# With logo (RECOMMENDED - the logo is sent as a reference image)
 python3 scripts/cip/generate.py --brand "TopGroup" --logo /path/to/logo.png --deliverable "business card" --industry "consulting"
 
 # Full CIP set with logo
 python3 scripts/cip/generate.py --brand "TopGroup" --logo /path/to/logo.png --industry "consulting" --set
 
-# Pro model for 4K text rendering
-python3 scripts/cip/generate.py --brand "TopGroup" --logo logo.png --deliverable "business card" --model pro
+# Prompts to paste into the ChatGPT app (attach the logo there)
+python3 scripts/cip/generate.py --brand "TopGroup" --logo logo.png --set --provider chatgpt
+
+# Highest quality through the API
+python3 scripts/cip/generate.py --brand "TopGroup" --logo logo.png --deliverable "business card" --provider openai --quality high
 
 # Custom deliverables with aspect ratio
 python3 scripts/cip/generate.py --brand "GreenLeaf" --logo logo.png --industry "organic food" --deliverables "letterhead,packaging,vehicle" --ratio 16:9
@@ -61,12 +64,11 @@ python3 scripts/cip/render-html.py --brand "TopGroup" --industry "consulting" --
 python3 scripts/cip/render-html.py --brand "TopGroup" --industry "consulting" --images ./topgroup-cip --output presentation.html
 ```
 
-## Models
+## Providers
 
-- `flash` (default): `gemini-2.5-flash-image` - Fast, cost-effective
-- `pro`: `gemini-3-pro-image` - Quality, 4K text rendering
-
-Set `GEMINI_FLASH_IMAGE_MODEL` or `GEMINI_PRO_IMAGE_MODEL` to use another Gemini model id.
+`--provider auto` (default) uses the OpenAI API when `OPENAI_API_KEY` is set, otherwise
+`chatgpt` writes one `.prompt.txt` per deliverable. `--model` and `--quality` tune API runs.
+See `references/ai-providers.md`.
 
 ## Deliverable Categories
 
@@ -117,7 +119,6 @@ Set `GEMINI_FLASH_IMAGE_MODEL` or `GEMINI_PRO_IMAGE_MODEL` to use another Gemini
 
 ## Setup
 
-```bash
-export GEMINI_API_KEY="your-key"
-pip install google-genai pillow
-```
+No key is needed: by default the script writes a prompt to paste into the ChatGPT app.
+For direct generation set `OPENAI_API_KEY`. See `references/ai-providers.md` for
+providers, models and how to store the key.

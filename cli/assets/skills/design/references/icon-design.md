@@ -1,12 +1,12 @@
 # Icon Design Reference
 
-AI-powered SVG icon generation using Gemini 3.1 Pro Preview. 15 styles, 12 categories, multi-size export.
+SVG icon generation by Claude (in the session), ChatGPT or the OpenAI API. 15 styles, 12 categories, multi-size export.
 
 ## Scripts
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/icon/generate.py` | Generate SVG icons with Gemini 3.1 Pro Preview |
+| `scripts/icon/generate.py` | Icon briefs, OpenAI generation, and finishing (`--svg-file`) of SVG written by any AI |
 
 ## Commands
 
@@ -42,7 +42,7 @@ python3 scripts/icon/generate.py --list-categories
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--prompt, -p` | Icon description | required |
+| `--prompt, -p` | Icon description | required (unless `--svg-file`) |
 | `--name, -n` | Icon name (for filename) | - |
 | `--style, -s` | Icon style (15 options) | - |
 | `--category, -c` | Icon category for context | - |
@@ -53,6 +53,9 @@ python3 scripts/icon/generate.py --list-categories
 | `--output-dir` | Output directory (batch) | ./icons |
 | `--batch` | Number of variations | - |
 | `--sizes` | Comma-separated sizes | - |
+| `--svg-file` | Finish an SVG written elsewhere (file or saved chat reply) | - |
+| `--provider` | auto, claude, chatgpt, openai | auto |
+| `--model` | OpenAI text model | `OPENAI_TEXT_MODEL` or gpt-6.2-sol |
 
 ## Available Styles
 
@@ -100,23 +103,23 @@ python3 scripts/icon/generate.py --list-categories
 - **Sizing**: Design at 24px, test at 16px and 48px for clarity
 - **Stroke**: Use `stroke-linecap="round"` and `stroke-linejoin="round"` for outlined styles
 
-## Model
+## Who Draws It
 
-- **gemini-3.1-pro-preview**: Best thinking, token efficiency, factual consistency
-- Text-only output (SVG is XML text) — no image generation API needed
-- Supports structured output for consistent SVG formatting
+- SVG is text, so no image model is needed.
+- No key (default): the script prints a brief; **the assistant writes the SVG itself**, saves it, then runs `--svg-file` to check, colour and size it.
+- `--provider chatgpt`: brief saved as `.prompt.txt` for the ChatGPT app; save the reply and run `--svg-file` on it.
+- `--provider openai` (or `OPENAI_API_KEY` set): the OpenAI API writes it.
 
 ## Workflow
 
 1. Describe icon → `--prompt "settings gear"`
 2. Choose style → `--style outlined`
-3. Generate → script outputs .svg file
+3. Generate → Claude writes it from the brief, or `--provider openai`; finish with `--svg-file`
 4. Optionally batch → `--batch 4` for variations
 5. Multi-size export → `--sizes "16,24,32,48"`
 
 ## Setup
 
-```bash
-export GEMINI_API_KEY="your-key"
-pip install google-genai
-```
+No key is needed: by default the script writes a prompt to paste into the ChatGPT app.
+For direct generation set `OPENAI_API_KEY`. See `references/ai-providers.md` for
+providers, models and how to store the key.

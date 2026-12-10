@@ -5,7 +5,7 @@
  * Extract dominant colors from an image and compare against brand palette.
  * Uses pure Node.js without external image processing dependencies.
  *
- * For full color extraction from images, integrate with ai-multimodal skill
+ * For full color extraction from images, ask Claude or ChatGPT to read the image
  * or use ImageMagick via shell commands.
  *
  * Usage:
@@ -14,7 +14,7 @@
  *   node extract-colors.cjs --palette  # Show brand palette from guidelines
  *
  * Integration:
- *   For image color analysis, use: ai-multimodal skill or ImageMagick
+ *   For image color analysis, ask Claude/ChatGPT to read the image, or use ImageMagick
  *   magick <image> -colors 10 -depth 8 -format "%c" histogram:info:
  */
 
@@ -287,7 +287,7 @@ function main() {
       "1. Run the ImageMagick command to extract colors:",
       `   ${generateImageMagickCommand(resolvedPath)}`,
       "",
-      "2. Or use an image-analysis skill (e.g. ai-multimodal, if installed) to extract the 10 most dominant colors as hex values",
+      "2. Or ask Claude or ChatGPT to look at the image and extract the 10 most dominant colors as hex values",
       "",
       "3. Then compare extracted colors against brand palette",
     ],

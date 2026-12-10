@@ -1,108 +1,44 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-CIP Design Generator - Generate corporate identity mockups using Gemini Nano Banana
+CIP Design Generator - corporate identity mockups with ChatGPT (OpenAI)
 
-Uses Gemini's native image generation (Nano Banana Flash/Pro) for high-quality mockups.
-Supports text-and-image-to-image generation for using actual brand logos.
+Providers (--provider):
+- auto (default): openai when OPENAI_API_KEY is set, otherwise chatgpt.
+- chatgpt: no key needed. Writes each mockup's prompt to <name>.prompt.txt and
+  prints it, for pasting into the ChatGPT app (attach the logo first when one is
+  given). Nothing is sent anywhere.
+- openai: generates through the OpenAI Images API (billed separately from a
+  ChatGPT subscription). Model: OPENAI_IMAGE_MODEL or --model (default gpt-image-2).
 
-- gemini-2.5-flash-image: Fast generation, cost-effective (default)
-- gemini-3-pro-image: Pro quality, 4K text rendering
+With --logo, the actual logo image is sent to OpenAI as a reference image, so it
+is placed on the mockup instead of being invented.
 
-Set GEMINI_FLASH_IMAGE_MODEL or GEMINI_PRO_IMAGE_MODEL to use another Gemini
-model id, for example when Google retires one of these.
-
-Image Editing (text-and-image-to-image):
-  When --logo is provided, the script uses Gemini's image editing capability
-  to incorporate the actual logo into CIP mockups instead of generating one.
-
-Each mockup is saved with the extension of the image type Gemini returns
-(.png, .jpg or .webp). Exit status is 1 when nothing was generated: a failed
-single deliverable, or a set where every deliverable failed. A set where some
-deliverables succeed exits 0 and reports how many were generated.
+Each mockup is saved with the extension of the returned image type. Exit status
+is 1 when nothing was produced: a failed single deliverable, or a set where every
+deliverable failed. A set where some deliverables succeed exits 0.
 """
 
 import argparse
 import json
-import os
 import sys
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
-# Add parent directory for imports
-sys.path.insert(0, str(Path(__file__).parent))
-from core import search, get_cip_brief
+# Add this directory (core) and the parent (ai_providers) for imports
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
+from core import search, get_cip_brief  # noqa: E402
+import ai_providers  # noqa: E402
 
 # These scripts print emoji, which raises UnicodeEncodeError when stdout/stderr is
-# a cp1252 pipe or file (Windows without PYTHONUTF8). Same intent as the guard in
-# ui-ux-pro-max/scripts/search.py.
+# a cp1252 pipe or file (Windows without PYTHONUTF8).
 for _stream in (sys.stdout, sys.stderr):
     _encoding = getattr(_stream, "encoding", None)
     if _encoding and _encoding.lower().replace("-", "") != "utf8" and hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors=_stream.errors)
 
-
-def load_logo_image(logo_path):
-    """Load logo image using PIL for Gemini image editing"""
-    try:
-        from PIL import Image
-    except ImportError:
-        print("Error: pillow package not installed.")
-        print("Install with: pip install pillow")
-        return None
-
-    logo_path = Path(logo_path)
-    if not logo_path.exists():
-        print(f"Error: Logo file not found: {logo_path}")
-        return None
-
-    try:
-        img = Image.open(logo_path)
-        # Convert to RGB if necessary (Gemini works best with RGB)
-        if img.mode in ('RGBA', 'P'):
-            # Create white background for transparent images
-            background = Image.new('RGB', img.size, (255, 255, 255))
-            if img.mode == 'RGBA':
-                background.paste(img, mask=img.split()[3])  # Use alpha channel as mask
-            else:
-                background.paste(img)
-            img = background
-        elif img.mode != 'RGB':
-            img = img.convert('RGB')
-        return img
-    except Exception as e:
-        print(f"Error loading logo: {e}")
-        return None
-
-# Load environment variables
-def load_env():
-    """Load environment variables from .env files"""
-    env_paths = [
-        Path(__file__).parent.parent.parent / ".env",
-        Path.home() / ".claude" / "skills" / ".env",
-        Path.home() / ".claude" / ".env"
-    ]
-    for env_path in env_paths:
-        if env_path.exists():
-            with open(env_path, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith("#") and "=" in line:
-                        key, value = line.split("=", 1)
-                        if key not in os.environ:
-                            os.environ[key] = value.strip('"\'')
-
-load_env()
-
-# Model options (read after load_env so .env files can override the ids)
-MODELS = {
-    "flash": os.environ.get("GEMINI_FLASH_IMAGE_MODEL") or "gemini-2.5-flash-image",  # Nano Banana Flash - fast, default
-    "pro": os.environ.get("GEMINI_PRO_IMAGE_MODEL") or "gemini-3-pro-image"  # Nano Banana Pro - quality, 4K text
-}
-DEFAULT_MODEL = "flash"
-
-# File extensions for the image types Gemini returns as inline data
-IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+DEFAULT_DELIVERABLES = ["business card", "letterhead", "office signage", "vehicle", "polo shirt"]
 
 
 def build_cip_prompt(deliverable, brand_name, style=None, industry=None, mockup=None, use_logo_image=False):
@@ -202,162 +138,6 @@ def build_cip_prompt(deliverable, brand_name, style=None, industry=None, mockup=
     }
 
 
-def generate_with_nano_banana(prompt_data, output_dir=None, model_key="flash", aspect_ratio="1:1", logo_image=None):
-    """Generate image using Gemini Nano Banana (native image generation)
-
-    Supports two modes:
-    1. Text-to-image: Pure prompt-based generation (logo_image=None)
-    2. Image editing: Text-and-image-to-image using provided logo (logo_image=PIL.Image)
-
-    Models:
-    - flash: gemini-2.5-flash-image (fast, cost-effective) - DEFAULT
-    - pro: gemini-3-pro-image (quality, 4K text rendering)
-
-    Args:
-        prompt_data: Dict with prompt, deliverable, brand, etc.
-        output_dir: Output directory for generated images
-        model_key: 'flash' or 'pro'
-        aspect_ratio: Output aspect ratio (1:1, 16:9, etc.)
-        logo_image: PIL.Image object of the brand logo for image editing mode
-    """
-    try:
-        from google import genai
-        from google.genai import types
-    except ImportError:
-        print("Error: google-genai package not installed.")
-        print("Install with: pip install google-genai")
-        return None
-
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if not api_key:
-        print("Error: GEMINI_API_KEY or GOOGLE_API_KEY not set")
-        return None
-
-    client = genai.Client(api_key=api_key)
-
-    prompt = prompt_data["prompt"]
-    model_name = MODELS.get(model_key, MODELS[DEFAULT_MODEL])
-
-    # Determine mode
-    mode = "image-editing" if logo_image else "text-to-image"
-
-    print(f"\n🎨 Generating CIP mockup...")
-    print(f"   Mode: {mode}")
-    print(f"   Deliverable: {prompt_data['deliverable']}")
-    print(f"   Brand: {prompt_data['brand']}")
-    print(f"   Style: {prompt_data['style']}")
-    print(f"   Model: {model_name}")
-    print(f"   Context: {prompt_data['mockup_context']}")
-    if logo_image:
-        print(f"   Logo: Using provided image ({logo_image.size[0]}x{logo_image.size[1]})")
-
-    try:
-        # Build contents: either just prompt or [prompt, image] for image editing
-        if logo_image:
-            # Image editing mode: pass both prompt and logo image
-            contents = [prompt, logo_image]
-        else:
-            # Text-to-image mode: just the prompt
-            contents = prompt
-
-        # Use generate_content with response_modalities=['IMAGE'] for Nano Banana
-        response = client.models.generate_content(
-            model=model_name,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                response_modalities=['IMAGE'],  # Uppercase required
-                image_config=types.ImageConfig(
-                    aspect_ratio=aspect_ratio
-                )
-            )
-        )
-
-        # Extract image from response
-        if response.candidates and response.candidates[0].content.parts:
-            for part in response.candidates[0].content.parts:
-                if hasattr(part, 'inline_data') and part.inline_data:
-                    # Save image
-                    output_dir = output_dir or Path.cwd()
-                    output_dir = Path(output_dir)
-                    output_dir.mkdir(parents=True, exist_ok=True)
-
-                    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                    brand_slug = prompt_data["brand"].lower().replace(" ", "-")
-                    deliverable_slug = prompt_data["deliverable"].lower().replace(" ", "-")
-                    mime_type = (part.inline_data.mime_type or "").split(";")[0].strip().lower()
-                    extension = IMAGE_EXTENSIONS.get(mime_type, ".png")
-                    filename = f"{brand_slug}-{deliverable_slug}-{timestamp}{extension}"
-                    filepath = output_dir / filename
-
-                    image_data = part.inline_data.data
-                    with open(filepath, "wb") as f:
-                        f.write(image_data)
-
-                    print(f"\n✅ Generated: {filepath}")
-                    return str(filepath)
-
-        print("No image generated in response")
-        return None
-
-    except Exception as e:
-        print(f"Error generating image: {e}")
-        return None
-
-
-def generate_cip_set(brand_name, industry, style=None, deliverables=None, output_dir=None, model_key="flash", logo_path=None, aspect_ratio="1:1"):
-    """Generate a complete CIP set for a brand
-
-    Args:
-        brand_name: Brand name to generate for
-        industry: Industry type for style recommendations
-        style: Optional specific style override
-        deliverables: List of deliverables to generate (default: core set)
-        output_dir: Output directory for images
-        model_key: 'flash' (fast) or 'pro' (quality)
-        logo_path: Path to brand logo image for image editing mode
-        aspect_ratio: Output aspect ratio
-    """
-
-    # Load logo image if provided
-    logo_image = None
-    if logo_path:
-        logo_image = load_logo_image(logo_path)
-        if not logo_image:
-            print("Warning: Could not load logo, falling back to text-to-image mode")
-
-    # Get CIP brief for the brand
-    brief = get_cip_brief(brand_name, industry, style)
-
-    # Default deliverables if not specified
-    if not deliverables:
-        deliverables = ["business card", "letterhead", "office signage", "vehicle", "polo shirt"]
-
-    results = []
-    for deliverable in deliverables:
-        prompt_data = build_cip_prompt(
-            deliverable=deliverable,
-            brand_name=brand_name,
-            style=brief.get("style", {}).get("Style Name"),
-            industry=industry,
-            use_logo_image=(logo_image is not None)
-        )
-
-        filepath = generate_with_nano_banana(
-            prompt_data,
-            output_dir,
-            model_key=model_key,
-            aspect_ratio=aspect_ratio,
-            logo_image=logo_image
-        )
-        if filepath:
-            results.append({
-                "deliverable": deliverable,
-                "filepath": filepath,
-                "prompt": prompt_data["prompt"]
-            })
-
-    return results
-
 
 def check_logo_required(brand_name, skip_prompt=False):
     """Check if logo is required and suggest logo-design skill if not provided
@@ -388,39 +168,113 @@ def check_logo_required(brand_name, skip_prompt=False):
         return 'continue'
 
 
+
+def _output_path(prompt_data, output_dir):
+    output_dir = Path(output_dir or Path.cwd())
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    brand_slug = prompt_data["brand"].lower().replace(" ", "-")
+    deliverable_slug = prompt_data["deliverable"].lower().replace(" ", "-")
+    return output_dir / f"{brand_slug}-{deliverable_slug}-{timestamp}.png"
+
+
+def generate_mockup(prompt_data, output_dir=None, aspect_ratio="1:1", logo_path=None,
+                    provider="auto", model=None, quality="auto"):
+    """Generate one CIP mockup, or write its ChatGPT prompt.
+
+    Returns the path written (image, or .prompt.txt in chatgpt mode), or None.
+    """
+    provider = ai_providers.resolve_provider(provider)
+    output_path = _output_path(prompt_data, output_dir)
+
+    if provider == "chatgpt":
+        return ai_providers.write_chatgpt_prompt(
+            prompt_data["prompt"], output_path,
+            what=f"{prompt_data['deliverable']} mockup",
+            attach=str(Path(logo_path).resolve()) if logo_path else None,
+            aspect_ratio=aspect_ratio,
+        )
+
+    model = model or ai_providers.image_model()
+    print(f"\n🎨 Generating CIP mockup...")
+    print(f"   Mode: {'logo reference' if logo_path else 'text-to-image'}")
+    print(f"   Deliverable: {prompt_data['deliverable']}")
+    print(f"   Brand: {prompt_data['brand']}")
+    print(f"   Style: {prompt_data['style']}")
+    print(f"   Model: OpenAI {model}")
+    print(f"   Context: {prompt_data['mockup_context']}")
+    if logo_path:
+        print(f"   Logo: {logo_path}")
+
+    try:
+        if logo_path:
+            saved = ai_providers.openai_edit_image(
+                prompt_data["prompt"], [logo_path], output_path,
+                aspect_ratio=aspect_ratio, model=model, quality=quality,
+            )
+        else:
+            saved = ai_providers.openai_generate_image(
+                prompt_data["prompt"], output_path,
+                aspect_ratio=aspect_ratio, model=model, quality=quality,
+            )
+    except ai_providers.ProviderError as exc:
+        print(f"Error generating image: {exc}")
+        return None
+    print(f"\n✅ Generated: {saved}")
+    return saved
+
+
+def generate_cip_set(brand_name, industry, style=None, deliverables=None, output_dir=None,
+                     logo_path=None, aspect_ratio="1:1", provider="auto", model=None, quality="auto"):
+    """Generate (or write prompts for) a set of CIP deliverables."""
+    brief = get_cip_brief(brand_name, industry, style)
+    results = []
+    for deliverable in deliverables or DEFAULT_DELIVERABLES:
+        prompt_data = build_cip_prompt(
+            deliverable=deliverable,
+            brand_name=brand_name,
+            style=style or brief.get("style", {}).get("Style Name"),
+            industry=industry,
+            use_logo_image=logo_path is not None,
+        )
+        filepath = generate_mockup(
+            prompt_data, output_dir, aspect_ratio=aspect_ratio, logo_path=logo_path,
+            provider=provider, model=model, quality=quality,
+        )
+        if filepath:
+            results.append({"deliverable": deliverable, "filepath": filepath, "prompt": prompt_data["prompt"]})
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate CIP mockups using Gemini Nano Banana",
+        description="Generate CIP mockups with ChatGPT (OpenAI), or write prompts to paste into ChatGPT",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Generate with brand logo (RECOMMENDED)
+  # With the brand logo (RECOMMENDED)
   python generate.py --brand "TopGroup" --logo /path/to/logo.png --deliverable "business card"
 
-  # Generate CIP set with logo
+  # Full CIP set with logo
   python generate.py --brand "TopGroup" --logo /path/to/logo.png --industry "consulting" --set
 
-  # Generate without logo (AI interprets brand)
+  # Prompts to paste into the ChatGPT app (no API key)
+  python generate.py --brand "TopGroup" --logo logo.png --set --provider chatgpt
+
+  # Without a logo (the AI interprets the brand)
   python generate.py --brand "TechFlow" --deliverable "business card" --no-logo-prompt
 
-  # Generate with Pro model (higher quality, 4K text)
-  python generate.py --brand "TechFlow" --logo logo.png --deliverable "business card" --model pro
-
-  # Specify output directory and aspect ratio
+  # Output directory and aspect ratio
   python generate.py --brand "MyBrand" --logo logo.png --deliverable "vehicle" --output ./mockups --ratio 16:9
 
-Models:
-  flash (default): gemini-2.5-flash-image - Fast, cost-effective
-  pro: gemini-3-pro-image - Quality, 4K text rendering
-
-Image Editing Mode:
-  When --logo is provided, uses Gemini's text-and-image-to-image capability
-  to incorporate your ACTUAL logo into the CIP mockups.
+Providers:
+  auto (default)  openai when OPENAI_API_KEY is set, else chatgpt
+  chatgpt         prompt file to paste into the ChatGPT app; no key, nothing sent
+  openai          OpenAI Images API (model: OPENAI_IMAGE_MODEL or --model)
         """
     )
 
     parser.add_argument("--brand", "-b", required=True, help="Brand name")
-    parser.add_argument("--logo", "-l", help="Path to brand logo image (enables image editing mode)")
+    parser.add_argument("--logo", "-l", help="Path to brand logo image (.png, .jpg or .webp)")
     parser.add_argument("--deliverable", "-d", help="Single deliverable to generate")
     parser.add_argument("--deliverables", help="Comma-separated list of deliverables")
     parser.add_argument("--industry", "-i", default="technology", help="Industry type")
@@ -428,49 +282,51 @@ Image Editing Mode:
     parser.add_argument("--mockup", "-m", help="Mockup context")
     parser.add_argument("--set", action="store_true", help="Generate full CIP set")
     parser.add_argument("--output", "-o", help="Output directory")
-    parser.add_argument("--model", default="flash", choices=["flash", "pro"], help="Model: flash (fast) or pro (quality)")
-    parser.add_argument("--ratio", default="1:1", help="Aspect ratio (1:1, 16:9, 4:3, etc.)")
+    parser.add_argument("--provider", choices=ai_providers.IMAGE_PROVIDERS, default="auto",
+                        help="auto (default), chatgpt (paste-ready prompt) or openai (API)")
+    parser.add_argument("--model", help="OpenAI image model (default: OPENAI_IMAGE_MODEL or "
+                                        f"{ai_providers.DEFAULT_IMAGE_MODEL})")
+    parser.add_argument("--quality", choices=ai_providers.QUALITIES, default="auto",
+                        help="OpenAI image quality (default: auto)")
+    parser.add_argument("--ratio", default="1:1",
+                        help="Aspect ratio: " + ", ".join(ai_providers.ASPECT_TO_SIZE))
     parser.add_argument("--prompt-only", action="store_true", help="Only show prompt, don't generate")
     parser.add_argument("--json", "-j", action="store_true", help="Output as JSON")
     parser.add_argument("--no-logo-prompt", action="store_true", help="Skip logo prompt, proceed without logo")
 
     args = parser.parse_args()
 
-    # Check if logo is provided, prompt user if not
-    logo_image = None
     if args.logo:
-        logo_image = load_logo_image(args.logo)
-        if not logo_image:
-            print("Error: Could not load logo image")
+        try:
+            ai_providers.check_reference_image(args.logo)
+        except ai_providers.ProviderError as exc:
+            print(f"Error: {exc}")
             sys.exit(1)
     elif not args.prompt_only:
-        # No logo provided - ask user what to do
         action = check_logo_required(args.brand, skip_prompt=args.no_logo_prompt)
         if action == 'generate':
-            print("\n💡 To generate a logo, use the logo-design skill:")
+            print("\n💡 To generate a logo, use the logo generator:")
             # Resolved from this file so the hint is correct from any cwd and in
             # every install layout (plugin cache, project or --global install).
             logo_script = Path(__file__).resolve().parents[1] / "logo" / "generate.py"
-            print(f"   python \"{logo_script}\" --brand \"{args.brand}\" --industry \"{args.industry}\"")
+            print(f"   python \"{logo_script}\" --brand \"{args.brand}\"")
             print("\n   Then re-run this command with --logo <generated_logo.png>")
             sys.exit(0)
         elif action == 'exit':
             print("\n   Provide logo with: --logo /path/to/your/logo.png")
             sys.exit(0)
-        # else: continue without logo
 
-    use_logo = logo_image is not None
+    use_logo = args.logo is not None
+    options = dict(provider=args.provider, model=args.model, quality=args.quality)
 
     if args.set or args.deliverables:
-        # Generate multiple deliverables
-        deliverables = args.deliverables.split(",") if args.deliverables else None
+        deliverables = [d.strip() for d in args.deliverables.split(",")] if args.deliverables else None
 
         if args.prompt_only:
-            results = []
-            deliverables = deliverables or ["business card", "letterhead", "office signage", "vehicle", "polo shirt"]
-            for d in deliverables:
-                prompt_data = build_cip_prompt(d, args.brand, args.style, args.industry, args.mockup, use_logo_image=use_logo)
-                results.append(prompt_data)
+            results = [
+                build_cip_prompt(d, args.brand, args.style, args.industry, args.mockup, use_logo_image=use_logo)
+                for d in deliverables or DEFAULT_DELIVERABLES
+            ]
             if args.json:
                 print(json.dumps(results, indent=2))
             else:
@@ -479,18 +335,18 @@ Image Editing Mode:
         else:
             results = generate_cip_set(
                 args.brand, args.industry, args.style, deliverables, args.output,
-                model_key=args.model, logo_path=args.logo, aspect_ratio=args.ratio
+                logo_path=args.logo, aspect_ratio=args.ratio, **options,
             )
             if args.json:
                 print(json.dumps(results, indent=2))
             else:
-                print(f"\n✅ Generated {len(results)} CIP mockups")
+                print(f"\n✅ Produced {len(results)} CIP mockups")
             if not results:
                 sys.exit(1)
     else:
-        # Generate single deliverable
         deliverable = args.deliverable or "business card"
-        prompt_data = build_cip_prompt(deliverable, args.brand, args.style, args.industry, args.mockup, use_logo_image=use_logo)
+        prompt_data = build_cip_prompt(deliverable, args.brand, args.style, args.industry, args.mockup,
+                                       use_logo_image=use_logo)
 
         if args.prompt_only:
             if args.json:
@@ -498,10 +354,8 @@ Image Editing Mode:
             else:
                 print(f"\nPrompt:\n{prompt_data['prompt']}")
         else:
-            filepath = generate_with_nano_banana(
-                prompt_data, args.output, model_key=args.model,
-                aspect_ratio=args.ratio, logo_image=logo_image
-            )
+            filepath = generate_mockup(prompt_data, args.output, aspect_ratio=args.ratio,
+                                       logo_path=args.logo, **options)
             if args.json:
                 print(json.dumps({"filepath": filepath, **prompt_data}, indent=2))
             if filepath is None:
