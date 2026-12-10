@@ -1,8 +1,7 @@
-"""Offline regression tests for cip/generate.py (no network, stubbed genai)."""
+"""Offline regression tests for cip/generate.py (no network: ai_providers is mocked)."""
 
 import importlib.util
 import sys
-import types as pytypes
 from pathlib import Path
 from unittest import mock
 
@@ -10,7 +9,6 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cip" / "generate.py"
 
-JPEG = b"\xff\xd8\xff\xe0jpeg-bytes"
 PNG = b"\x89PNG\r\n\x1a\npng-bytes"
 
 PROMPT_DATA = {
@@ -22,56 +20,21 @@ PROMPT_DATA = {
 }
 
 
-class _Config:
-    def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
-
-
 @pytest.fixture
-def load_cip(monkeypatch):
-    """Return a loader for a fresh cip/generate.py with google.genai stubbed.
+def cip(monkeypatch):
+    """A fresh cip/generate.py.
 
     cip/generate.py imports its own `core` module, which shares a name with the
     ui-ux-pro-max search core, so sys.modules and sys.path are restored afterwards.
     """
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.delenv("GEMINI_FLASH_IMAGE_MODEL", raising=False)
-    monkeypatch.delenv("GEMINI_PRO_IMAGE_MODEL", raising=False)
-
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with mock.patch.dict(sys.modules):
         sys.modules.pop("core", None)
-        google = pytypes.ModuleType("google")
-        genai = pytypes.ModuleType("google.genai")
-        types = pytypes.ModuleType("google.genai.types")
-        types.GenerateContentConfig = types.ImageConfig = _Config
-        genai.Client = mock.MagicMock()
-        genai.types = types
-        google.genai = genai
-        sys.modules.update(
-            {"google": google, "google.genai": genai, "google.genai.types": types}
-        )
-
-        def load():
-            spec = importlib.util.spec_from_file_location("cip_generate_under_test", SCRIPT)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            mod.client = genai.Client.return_value
-            return mod
-
-        yield load
-
-
-@pytest.fixture
-def cip(load_cip):
-    return load_cip()
-
-
-def _image_response(mime_type, data):
-    part = pytypes.SimpleNamespace(
-        inline_data=pytypes.SimpleNamespace(mime_type=mime_type, data=data))
-    return pytypes.SimpleNamespace(
-        candidates=[pytypes.SimpleNamespace(content=pytypes.SimpleNamespace(parts=[part]))])
+        spec = importlib.util.spec_from_file_location("cip_generate_under_test", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        yield mod
 
 
 def _run_main(cip, monkeypatch, *args):
@@ -79,56 +42,73 @@ def _run_main(cip, monkeypatch, *args):
     cip.main()
 
 
-@pytest.mark.parametrize("mime_type, data, extension", [
-    ("image/jpeg", JPEG, ".jpg"),
-    ("image/png", PNG, ".png"),
-    ("image/webp", b"RIFFwebp", ".webp"),
-])
-def test_mockup_extension_follows_returned_image_type(cip, tmp_path, mime_type, data, extension):
-    cip.client.models.generate_content.return_value = _image_response(mime_type, data)
-    filepath = cip.generate_with_nano_banana(PROMPT_DATA, tmp_path, model_key="pro")
-    assert Path(filepath).suffix == extension
-    assert Path(filepath).read_bytes() == data
+def test_chatgpt_mode_writes_prompt_naming_the_logo_to_attach(cip, tmp_path):
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(PNG)
+    with mock.patch.object(cip.ai_providers, "build_opener") as build_opener:
+        saved = cip.generate_mockup(PROMPT_DATA, tmp_path, logo_path=str(logo), provider="chatgpt")
+    build_opener.assert_not_called()
+    text = Path(saved).read_text(encoding="utf-8")
+    assert saved.endswith(".prompt.txt")
+    assert "business card mockup" in text
+    assert str(logo.resolve()) in text
 
 
-def test_pro_uses_the_ga_model(cip, tmp_path):
-    cip.client.models.generate_content.return_value = _image_response("image/png", PNG)
-    cip.generate_with_nano_banana(PROMPT_DATA, tmp_path, model_key="pro")
-    assert cip.client.models.generate_content.call_args.kwargs["model"] == "gemini-3-pro-image"
+def test_openai_with_logo_uses_the_edit_endpoint(cip, tmp_path):
+    with mock.patch.object(cip.ai_providers, "openai_edit_image", return_value="card.png") as edit, \
+            mock.patch.object(cip.ai_providers, "openai_generate_image") as generate:
+        assert cip.generate_mockup(PROMPT_DATA, tmp_path, logo_path="logo.png", provider="openai") == "card.png"
+    generate.assert_not_called()
+    assert edit.call_args.args[1] == ["logo.png"]
 
 
-def test_model_ids_can_be_overridden_from_the_environment(load_cip, monkeypatch):
-    monkeypatch.setenv("GEMINI_FLASH_IMAGE_MODEL", "flash-next")
-    monkeypatch.setenv("GEMINI_PRO_IMAGE_MODEL", "pro-next")
-    assert load_cip().MODELS == {"flash": "flash-next", "pro": "pro-next"}
+def test_openai_without_logo_generates_from_text(cip, tmp_path):
+    with mock.patch.object(cip.ai_providers, "openai_generate_image", return_value="card.png") as generate:
+        cip.generate_mockup(PROMPT_DATA, tmp_path, provider="openai", aspect_ratio="16:9", model="m1")
+    assert generate.call_args.kwargs == {"aspect_ratio": "16:9", "model": "m1", "quality": "auto"}
+
+
+def test_provider_error_returns_none(cip, tmp_path, capsys):
+    with mock.patch.object(cip.ai_providers, "openai_generate_image",
+                           side_effect=cip.ai_providers.ProviderError("quota")):
+        assert cip.generate_mockup(PROMPT_DATA, tmp_path, provider="openai") is None
+    assert "quota" in capsys.readouterr().out
+
+
+def test_main_rejects_a_logo_that_is_not_an_image(cip, monkeypatch, tmp_path):
+    bad = tmp_path / "logo.png"
+    bad.write_text("nope", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _run_main(cip, monkeypatch, "--logo", str(bad))
+    assert exc.value.code == 1
 
 
 def test_main_exits_1_when_single_deliverable_fails(cip, monkeypatch, tmp_path):
-    cip.client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
-    with pytest.raises(SystemExit) as raised:
-        _run_main(cip, monkeypatch, "--deliverable", "business card", "--no-logo-prompt",
-                  "--output", str(tmp_path))
-    assert raised.value.code == 1
+    monkeypatch.setattr(cip, "generate_mockup", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as exc:
+        _run_main(cip, monkeypatch, "--no-logo-prompt", "--output", str(tmp_path))
+    assert exc.value.code == 1
 
 
 def test_main_exits_1_when_every_deliverable_in_a_set_fails(cip, monkeypatch, tmp_path):
-    cip.client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
-    with pytest.raises(SystemExit) as raised:
-        _run_main(cip, monkeypatch, "--deliverables", "business card,letterhead",
-                  "--no-logo-prompt", "--output", str(tmp_path))
-    assert raised.value.code == 1
+    monkeypatch.setattr(cip, "generate_mockup", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as exc:
+        _run_main(cip, monkeypatch, "--no-logo-prompt", "--set", "--output", str(tmp_path))
+    assert exc.value.code == 1
 
 
 def test_main_exits_0_when_part_of_a_set_is_generated(cip, monkeypatch, tmp_path):
-    cip.client.models.generate_content.side_effect = [
-        RuntimeError("429 RESOURCE_EXHAUSTED"),
-        _image_response("image/png", PNG),
-    ]
-    _run_main(cip, monkeypatch, "--deliverables", "business card,letterhead",
-              "--no-logo-prompt", "--output", str(tmp_path))
-    assert len(list(tmp_path.glob("*.png"))) == 1
+    outcomes = iter(["a.png", None, None, None, None])
+    monkeypatch.setattr(cip, "generate_mockup", lambda *a, **k: next(outcomes))
+    _run_main(cip, monkeypatch, "--no-logo-prompt", "--set", "--output", str(tmp_path))
 
 
-def test_main_prompt_only_exits_0(cip, monkeypatch):
-    _run_main(cip, monkeypatch, "--deliverable", "business card", "--prompt-only")
-    cip.client.models.generate_content.assert_not_called()
+def test_main_default_without_key_writes_prompt_files(cip, monkeypatch, tmp_path):
+    _run_main(cip, monkeypatch, "--no-logo-prompt", "--deliverables", "business card, letterhead",
+              "--output", str(tmp_path))
+    assert len(list(tmp_path.glob("*.prompt.txt"))) == 2
+
+
+def test_main_prompt_only_exits_0(cip, monkeypatch, capsys):
+    _run_main(cip, monkeypatch, "--prompt-only")
+    assert "Prompt:" in capsys.readouterr().out

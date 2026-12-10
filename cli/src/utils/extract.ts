@@ -1,12 +1,13 @@
 import { mkdir, rm, access, cp, mkdtemp, readdir } from 'node:fs/promises';
 import { join, basename } from 'node:path';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import type { AIType } from '../types/index.js';
 import { AI_FOLDERS } from '../types/index.js';
 
-const execAsync = promisify(exec);
+// execFile with an argument list: paths are passed as data, never parsed by a shell.
+const execFileAsync = promisify(execFile);
 
 const EXCLUDED_FILES = ['settings.local.json'];
 
@@ -14,9 +15,21 @@ export async function extractZip(zipPath: string, destDir: string): Promise<void
   try {
     const isWindows = process.platform === 'win32';
     if (isWindows) {
-      await execAsync(`powershell -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`);
+      // PowerShell joins extra -Command arguments into the command text, so the
+      // paths travel in environment variables instead: quotes or $ in a path can
+      // never change the command.
+      await execFileAsync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Expand-Archive -LiteralPath $env:UIPRO_ZIP_PATH -DestinationPath $env:UIPRO_DEST_DIR -Force',
+        ],
+        { env: { ...process.env, UIPRO_ZIP_PATH: zipPath, UIPRO_DEST_DIR: destDir } }
+      );
     } else {
-      await execAsync(`unzip -o "${zipPath}" -d "${destDir}"`);
+      await execFileAsync('unzip', ['-o', zipPath, '-d', destDir]);
     }
   } catch (error) {
     throw new Error(`Failed to extract zip: ${error}`);
@@ -73,9 +86,9 @@ export async function copyFolders(
       // Try shell fallback for older Node versions
       try {
         if (process.platform === 'win32') {
-          await execAsync(`xcopy "${sourcePath}" "${targetPath}" /E /I /Y`);
+          await execFileAsync('xcopy', [sourcePath, targetPath, '/E', '/I', '/Y']);
         } else {
-          await execAsync(`cp -r "${sourcePath}/." "${targetPath}"`);
+          await execFileAsync('cp', ['-r', `${sourcePath}/.`, targetPath]);
         }
         copiedFolders.push(folder);
       } catch {

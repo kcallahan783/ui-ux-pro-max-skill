@@ -9,21 +9,11 @@ GENERATE = Path(__file__).resolve().parents[1] / "generate.py"
 
 
 def test_batch_survives_non_utf8_stdout(tmp_path):
-    # load_env() reads .env files from the skill folder and from ~/.claude and never
-    # overrides a variable that is already set. Point the home directory at tmp_path
-    # and set every provider key to an empty string (treated as unset) so no local
-    # key can be picked up and no request is ever made: each variant fails offline
-    # and the loop reaches its "failed" line.
+    # With no OPENAI_API_KEY the default provider writes ChatGPT prompt files and
+    # sends nothing, so this stays offline.
     env = dict(os.environ)
     env.update({
-        "HOME": str(tmp_path),
-        "USERPROFILE": str(tmp_path),
-        "APPDATA": str(tmp_path),
-        "GEMINI_API_KEY": "",
-        "GOOGLE_API_KEY": "",
-        "ATLASCLOUD_API_KEY": "",
-        "MUAPI_API_KEY": "",
-        "UBERLLM_API_KEY": "",
+        "OPENAI_API_KEY": "",
         # PYTHONIOENCODING=cp1252 reproduces a Windows console/pipe on any platform.
         "PYTHONUTF8": "0",
         "PYTHONIOENCODING": "cp1252",
@@ -40,7 +30,7 @@ def test_batch_survives_non_utf8_stdout(tmp_path):
     )
 
     assert "UnicodeEncodeError" not in result.stderr, result.stderr
-    assert "Failed: minimalist" in result.stdout
-    assert "BATCH COMPLETE: 0/1 logos generated" in result.stdout
-    assert "✗" in result.stdout
-    assert result.returncode == 1
+    assert "BATCH COMPLETE: 1/1 produced" in result.stdout
+    assert "✓" in result.stdout
+    assert result.returncode == 0
+    assert list((tmp_path / "logos").glob("*.prompt.txt"))

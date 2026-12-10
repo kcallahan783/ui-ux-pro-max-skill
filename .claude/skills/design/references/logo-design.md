@@ -1,13 +1,13 @@
 # Logo Design Reference
 
-AI-powered logo design with 55+ styles, 30 color palettes, 25 industry guides. Gemini Nano Banana is the default provider; Atlas Cloud, MuAPI, and UberLLM are also available as explicit opt-in providers.
+AI-powered logo design with 55+ styles, 30 color palettes, 25 industry guides. Generates with ChatGPT (OpenAI) when `OPENAI_API_KEY` is set; otherwise writes a prompt to paste into the ChatGPT app.
 
 ## Scripts
 
 | Script | Purpose |
 |--------|---------|
 | `scripts/logo/search.py` | Search styles, colors, industries; generate design briefs |
-| `scripts/logo/generate.py` | Generate logos with Gemini Nano Banana, Atlas Cloud, MuAPI, or UberLLM |
+| `scripts/logo/generate.py` | Generate logos with ChatGPT (OpenAI), or a paste-ready ChatGPT prompt |
 | `scripts/logo/core.py` | BM25 search engine for logo data |
 
 ## Commands
@@ -38,13 +38,12 @@ python3 scripts/logo/search.py "healthcare medical" --domain industry
 ```bash
 python3 scripts/logo/generate.py --brand "TechFlow" --style minimalist --industry tech
 python3 scripts/logo/generate.py --prompt "coffee shop vintage badge" --style vintage
-python3 scripts/logo/generate.py --brand "TechFlow" --provider atlas
-python3 scripts/logo/generate.py --brand "TechFlow" --provider muapi
-python3 scripts/logo/generate.py --brand "TechFlow" --provider muapi --muapi-model nano-banana-pro
-python3 scripts/logo/generate.py --brand "TechFlow" --provider uberllm
+python3 scripts/logo/generate.py --brand "TechFlow" --provider chatgpt   # prompt to paste into ChatGPT
+python3 scripts/logo/generate.py --brand "TechFlow" --provider openai --quality high
+python3 scripts/logo/generate.py --brand "TechFlow" --batch 4 --output-dir ./logos
 ```
 
-Options: `--style`, `--industry`, `--prompt`, `--provider`, `--atlas-model`, `--muapi-model`, `--uberllm-model`
+Options: `--style`, `--industry`, `--prompt`, `--provider` (auto, chatgpt, openai), `--model`, `--quality`, `--aspect-ratio`, `--batch`
 
 ## Available Styles
 
@@ -90,32 +89,6 @@ Options: `--style`, `--industry`, `--prompt`, `--provider`, `--atlas-model`, `--
 
 ## Setup
 
-```bash
-export GEMINI_API_KEY="your-key"
-pip install google-genai
-
-# Optional Atlas Cloud provider (no extra Python package required)
-export ATLASCLOUD_API_KEY="your-key"
-
-# Optional MuAPI provider (no extra Python package required)
-export MUAPI_API_KEY="your-key"
-
-# Optional UberLLM provider (no extra Python package required)
-export UBERLLM_API_KEY="your-key"  # https://uberllm.dev/signup
-```
-
-MuAPI uses the asynchronous model endpoint and prediction result API. See the
-[MuAPI API reference](https://muapi.ai/docs/api-reference) for authentication
-and the [nano-banana model contract](https://api.muapi.ai/api/v1/models/nano-banana)
-or [nano-banana-pro model contract](https://api.muapi.ai/api/v1/models/nano-banana-pro)
-for the current model-specific schemas. The logo generator supports both documented
-model slugs and sends their shared required `prompt` plus optional `aspect_ratio`
-fields; the Pro model also accepts an optional `resolution` field that this focused
-logo workflow leaves at the provider default.
-
-UberLLM uses the OpenAI-compatible `POST /v1/images/generations` route with
-`response_format: b64_json`, so the image comes back in the answer and nothing
-else is downloaded. The default model is `google/venice-nano-banana-2-lite`;
-`--uberllm-model` takes any image model id from
-`https://api.uberllm.dev/v1/models?type=image` (`GET /v1/models/<id>` shows the
-aspect ratios each model accepts). Live prices: https://uberllm.dev/models.
+No key is needed: by default the script writes a prompt to paste into the ChatGPT app.
+For direct generation set `OPENAI_API_KEY`. See `references/ai-providers.md` for
+providers, models and how to store the key.

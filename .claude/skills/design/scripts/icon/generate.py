@@ -1,60 +1,43 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Icon Generation Script using Gemini 3.1 Pro Preview API
-Generates SVG icons via text generation (SVG is XML text format)
+SVG icon generator. SVG is text, so any capable AI can write it.
 
-Model: gemini-3.1-pro-preview - best thinking, token efficiency, factual consistency
+Providers (--provider):
+- auto (default): openai when OPENAI_API_KEY is set, otherwise claude.
+- claude: no key. Prints the icon brief for the assistant running this skill
+  (Claude Code, for example) to write the SVG itself, then finish it with --svg-file.
+- chatgpt: no key. Writes the brief to <output>.prompt.txt for pasting into the
+  ChatGPT app; save its reply to a file and finish it with --svg-file.
+- openai: asks the OpenAI Responses API for the SVG (model: OPENAI_TEXT_MODEL or
+  --model, default gpt-6.2-sol).
+
+--svg-file takes SVG written anywhere (a file, or a pasted chat reply with ```svg
+blocks), checks it is safe, applies --color and --sizes, and saves it.
 
 Usage:
     python generate.py --prompt "settings gear icon" --style outlined
-    python generate.py --prompt "shopping cart" --style filled --color "#6366F1"
-    python generate.py --name "dashboard" --category navigation --style duotone
+    python generate.py --prompt "shopping cart" --style filled --color "#6366F1" --provider openai
+    python generate.py --name "dashboard" --category navigation --style duotone --provider chatgpt
+    python generate.py --svg-file reply.txt --name dashboard --color "#6366F1" --sizes "16,24,32,48"
     python generate.py --prompt "cloud upload" --batch 4 --output-dir ./icons
-    python generate.py --prompt "user profile" --sizes "16,24,32,48"
 """
 
 import argparse
-import json
 import os
 import re
 import sys
-import time
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ai_providers  # noqa: E402
 
-def load_env():
-    """Load .env files in priority order"""
-    env_paths = [
-        Path(__file__).parent.parent.parent / ".env",
-        Path.home() / ".claude" / "skills" / ".env",
-        Path.home() / ".claude" / ".env"
-    ]
-    for env_path in env_paths:
-        if env_path.exists():
-            with open(env_path, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith('#') and '=' in line:
-                        key, value = line.split('=', 1)
-                        if key not in os.environ:
-                            os.environ[key] = value.strip('"\'')
+for _stream in (sys.stdout, sys.stderr):
+    _encoding = getattr(_stream, "encoding", None)
+    if _encoding and _encoding.lower().replace("-", "") != "utf8" and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors=_stream.errors)
 
-load_env()
-
-try:
-    from google import genai
-    from google.genai import types
-except ImportError:
-    print("Error: google-genai package not installed.")
-    print("Install with: pip install google-genai")
-    sys.exit(1)
-
-
-# ============ CONFIGURATION ============
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-MODEL = "gemini-3.1-pro-preview"
 
 # Icon styles with SVG-specific instructions
 ICON_STYLES = {
@@ -203,273 +186,189 @@ def apply_viewbox_size(svg_code, size):
     return svg_code
 
 
-def _finish_reason(response):
-    """Return the first candidate's finish reason as a string ('' if unknown)"""
-    try:
-        reason = response.candidates[0].finish_reason
-    except (AttributeError, IndexError, TypeError):
-        return ""
-    return str(getattr(reason, "name", reason) or "")
 
 
-def _response_text(response):
-    """Collect the text of a response; '' when it has none (blocked, empty)"""
-    text = getattr(response, 'text', None) or ""
-    if not text:
-        candidates = response.candidates or []
-        content = candidates[0].content if candidates else None
-        for part in (content.parts or []) if content else []:
-            if getattr(part, 'text', None):
-                text += part.text
-    return text
+# Anything that can run code or load something from elsewhere when the SVG is
+# opened in a browser or inlined into a page.
+_UNSAFE_SVG = [
+    (re.compile(r"<\s*script\b", re.I), "a <script> element"),
+    (re.compile(r"<\s*foreignObject\b", re.I), "a <foreignObject> element"),
+    (re.compile(r"""\son[a-z]+\s*=""", re.I), "an event-handler attribute (on...=)"),
+    (re.compile(r"""(?:href|src)\s*=\s*["']\s*(?:javascript|data|https?):""", re.I), "a link to code or another site"),
+    (re.compile(r"""url\(\s*["']?\s*(?:https?|javascript|data):""", re.I), "a url() pointing outside the file"),
+    (re.compile(r"<!ENTITY|<!DOCTYPE", re.I), "a DOCTYPE or entity declaration"),
+]
 
 
-def _report_no_svg(response, response_text, what="SVG"):
-    """Say why no SVG came back: truncated, empty, or malformed output"""
-    if "MAX_TOKENS" in _finish_reason(response):
-        print("Error: output hit the token limit (finish_reason MAX_TOKENS) "
-              "before the SVG was complete. Try a simpler prompt or style.")
-    elif not response_text.strip():
-        print("Error: model returned an empty response.")
-    else:
-        print(f"No valid {what} generated. Model response:")
-        print(response_text[:500])
+def unsafe_svg_reason(svg_code):
+    """Return why an SVG is unsafe to use, or None when it is fine."""
+    for pattern, what in _UNSAFE_SVG:
+        if pattern.search(svg_code):
+            return f"it contains {what}"
+    return None
 
 
-def generate_icon(prompt, style=None, category=None, name=None,
-                  color=None, size=24, output_path=None, viewbox=24):
-    """Generate a single SVG icon using Gemini 3.1 Pro Preview"""
+def _slug(text):
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", (text or "icon").split()[0].lower()) if text else "icon"
 
-    if not GEMINI_API_KEY:
-        print("Error: GEMINI_API_KEY not set")
-        print("Set it with: export GEMINI_API_KEY='your-key'")
-        return None
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-
-    # Build style instructions
-    style_instructions = ""
-    if style and style in ICON_STYLES:
-        style_instructions = f"- Style: {ICON_STYLES[style]}"
-
-    # Build color instructions
+def build_icon_prompt(prompt, style=None, category=None, name=None, color=None, size=24, viewbox=24):
+    style_instructions = f"- Style: {ICON_STYLES[style]}" if style in ICON_STYLES else ""
     color_instructions = "- Use currentColor for all strokes and fills"
     if color:
         color_instructions = f"- Use color: {color} for primary elements, currentColor for secondary"
-
-    # Build size instructions
     size_instructions = f"- Design for {size}px display size, optimize detail level accordingly"
-
-    # Build final prompt
     icon_prompt = prompt
-    if category and category in ICON_CATEGORIES:
+    if category in ICON_CATEGORIES:
         icon_prompt = f"{prompt} (category: {ICON_CATEGORIES[category]})"
     if name:
         icon_prompt = f"'{name}' icon: {icon_prompt}"
-
-    full_prompt = SVG_PROMPT_TEMPLATE.format(
-        prompt=icon_prompt,
-        viewbox=viewbox,
-        style_instructions=style_instructions,
-        color_instructions=color_instructions,
-        size_instructions=size_instructions
+    return SVG_PROMPT_TEMPLATE.format(
+        prompt=icon_prompt, viewbox=viewbox, style_instructions=style_instructions,
+        color_instructions=color_instructions, size_instructions=size_instructions,
     )
 
-    print(f"Generating icon with {MODEL}...")
+
+def build_batch_prompt(prompt, count, style=None, color=None, viewbox=24):
+    style_instructions = f"- Style: {ICON_STYLES[style]}" if style in ICON_STYLES else ""
+    color_instructions = f"- Use color: {color} for primary elements" if color \
+        else "- Use currentColor for all strokes and fills"
+    return SVG_BATCH_PROMPT_TEMPLATE.format(
+        prompt=prompt, count=count, viewbox=viewbox,
+        style_instructions=style_instructions, color_instructions=color_instructions,
+    )
+
+
+def save_svgs(svgs, output_path=None, output_dir=None, name=None, style=None, color=None,
+              size=None, sizes=None, limit=None):
+    """Check, colour, size and save SVGs. Returns the paths written."""
+    slug = _slug(name)
+    style_suffix = f"_{style}" if style else ""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    svgs = svgs[:limit] if limit else svgs
+    many = len(svgs) > 1
+    written = []
+
+    for index, svg_code in enumerate(svgs, start=1):
+        reason = unsafe_svg_reason(svg_code)
+        if reason:
+            print(f"  ✗ Skipped SVG {index}: {reason}.")
+            continue
+        svg_code = apply_color(svg_code, color)
+        variant = f"_{index:02d}" if many else ""
+
+        targets = []
+        if sizes:
+            for px in sizes:
+                targets.append((px, f"{slug}{style_suffix}{variant}_{px}px.svg"))
+        elif output_path and not many:
+            targets.append((size, None))
+        else:
+            name_part = f"{slug}{style_suffix}{variant}" if many else f"{slug}{style_suffix}_{timestamp}"
+            targets.append((size, f"{name_part}.svg"))
+
+        for px, filename in targets:
+            if filename is None:
+                path = Path(output_path)
+            else:
+                path = Path(output_dir or ".") / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(apply_viewbox_size(svg_code, px), encoding="utf-8")
+            written.append(str(path))
+            print(f"  Saved: {path}")
+    return written
+
+
+def _next_step(name, color, sizes, output):
+    parts = [f'python "{Path(__file__).resolve()}" --svg-file <saved-file>']
+    if name:
+        parts.append(f'--name "{name}"')
+    if color:
+        parts.append(f'--color "{color}"')
+    if sizes:
+        parts.append(f'--sizes "{",".join(map(str, sizes))}"')
+    if output:
+        parts.append(f'--output "{output}"')
+    return " ".join(parts)
+
+
+def generate_icon(prompt, style=None, category=None, name=None, color=None, size=24,
+                  output_path=None, viewbox=24, provider="openai", model=None, sizes=None, output_dir=None):
+    """Generate one icon with OpenAI. Returns the paths written ([] when none)."""
+    full_prompt = build_icon_prompt(prompt, style, category, name, color, size, viewbox)
+    model = model or ai_providers.text_model()
+    print(f"Generating icon with OpenAI ({model})...")
     print(f"Prompt: {prompt}")
     if style:
         print(f"Style: {style}")
-    print()
-
     try:
-        response = client.models.generate_content(
-            model=MODEL,
-            contents=full_prompt,
-            config=types.GenerateContentConfig(
-                temperature=0.7,
-                max_output_tokens=16384,
-            )
-        )
-
-        # Extract SVG from response
-        response_text = _response_text(response)
-
-        svgs = extract_svgs(response_text)
-
-        if not svgs:
-            _report_no_svg(response, response_text)
-            return None
-
-        svg_code = svgs[0]
-
-        # Apply color if specified
-        svg_code = apply_color(svg_code, color)
-
-        # Apply size
-        svg_code = apply_viewbox_size(svg_code, size)
-
-        # Determine output path
-        if output_path is None:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            slug = name or prompt.split()[0] if prompt else "icon"
-            slug = re.sub(r'[^a-zA-Z0-9_-]', '_', slug.lower())
-            style_suffix = f"_{style}" if style else ""
-            output_path = f"{slug}{style_suffix}_{timestamp}.svg"
-
-        # Save SVG
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(svg_code)
-
-        print(f"Icon saved to: {output_path}")
-        return output_path
-
-    except Exception as e:
-        print(f"Error generating icon: {e}")
-        return None
-
-
-def generate_batch(prompt, count, output_dir, style=None, color=None,
-                   viewbox=24, name=None):
-    """Generate multiple icon variations"""
-
-    if not GEMINI_API_KEY:
-        print("Error: GEMINI_API_KEY not set")
+        text = ai_providers.openai_generate_text(full_prompt, model=model)
+    except ai_providers.ProviderError as exc:
+        print(f"Error generating icon: {exc}")
         return []
+    svgs = extract_svgs(text)
+    if not svgs:
+        print("No valid SVG came back. Answer began:")
+        print(text[:500])
+        return []
+    return save_svgs(svgs[:1], output_path=output_path, output_dir=output_dir, name=name or prompt,
+                     style=style, color=color, size=size, sizes=sizes)
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    os.makedirs(output_dir, exist_ok=True)
 
-    # Build instructions
-    style_instructions = ""
-    if style and style in ICON_STYLES:
-        style_instructions = f"- Style: {ICON_STYLES[style]}"
-
-    color_instructions = "- Use currentColor for all strokes and fills"
-    if color:
-        color_instructions = f"- Use color: {color} for primary elements"
-
-    full_prompt = SVG_BATCH_PROMPT_TEMPLATE.format(
-        prompt=prompt,
-        count=count,
-        viewbox=viewbox,
-        style_instructions=style_instructions,
-        color_instructions=color_instructions
-    )
-
-    print(f"\n{'='*60}")
-    print(f"  BATCH ICON GENERATION")
-    print(f"  Model: {MODEL}")
+def generate_batch(prompt, count, output_dir, style=None, color=None, viewbox=24, name=None,
+                   model=None):
+    """Generate several icon variations with OpenAI. Returns the paths written."""
+    model = model or ai_providers.text_model()
+    print(f"\n{'=' * 60}")
+    print("  BATCH ICON GENERATION")
+    print(f"  Model: OpenAI {model}")
     print(f"  Prompt: {prompt}")
     print(f"  Variants: {count}")
     print(f"  Output: {output_dir}")
-    print(f"{'='*60}\n")
-
+    print(f"{'=' * 60}\n")
     try:
-        response = client.models.generate_content(
-            model=MODEL,
-            contents=full_prompt,
-            config=types.GenerateContentConfig(
-                temperature=0.9,
-                max_output_tokens=16384,
-            )
-        )
-
-        response_text = _response_text(response)
-
-        svgs = extract_svgs(response_text)
-
-        if not svgs:
-            _report_no_svg(response, response_text, "SVGs")
-            return []
-
-        results = []
-        slug = name or re.sub(r'[^a-zA-Z0-9_-]', '_', prompt.split()[0].lower())
-        style_suffix = f"_{style}" if style else ""
-
-        for i, svg_code in enumerate(svgs[:count]):
-            svg_code = apply_color(svg_code, color)
-            filename = f"{slug}{style_suffix}_{i+1:02d}.svg"
-            filepath = os.path.join(output_dir, filename)
-
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(svg_code)
-
-            results.append(filepath)
-            print(f"  [{i+1}/{len(svgs[:count])}] Saved: {filename}")
-
-        if len(results) < count and "MAX_TOKENS" in _finish_reason(response):
-            print("Warning: output hit the token limit (finish_reason MAX_TOKENS); "
-                  "the last icon was cut off. Try fewer variants or a simpler prompt.")
-
-        print(f"\n{'='*60}")
-        print(f"  BATCH COMPLETE: {len(results)}/{count} icons generated")
-        print(f"{'='*60}\n")
-
-        return results
-
-    except Exception as e:
-        print(f"Error generating icons: {e}")
+        text = ai_providers.openai_generate_text(build_batch_prompt(prompt, count, style, color, viewbox),
+                                                 model=model)
+    except ai_providers.ProviderError as exc:
+        print(f"Error generating icons: {exc}")
         return []
-
-
-def generate_sizes(prompt, sizes, style=None, color=None, output_dir=None, name=None):
-    """Generate same icon at multiple sizes"""
-    if output_dir is None:
-        output_dir = "."
-    os.makedirs(output_dir, exist_ok=True)
-
-    results = []
-    slug = name or re.sub(r'[^a-zA-Z0-9_-]', '_', prompt.split()[0].lower())
-    style_suffix = f"_{style}" if style else ""
-
-    for size in sizes:
-        print(f"Generating {size}px variant...")
-        filename = f"{slug}{style_suffix}_{size}px.svg"
-        filepath = os.path.join(output_dir, filename)
-
-        result = generate_icon(
-            prompt=prompt,
-            style=style,
-            color=color,
-            size=size,
-            output_path=filepath,
-            viewbox=size
-        )
-
-        if result:
-            results.append(result)
-
-        time.sleep(1)
-
+    svgs = extract_svgs(text)
+    if not svgs:
+        print("No valid SVGs came back. Answer began:")
+        print(text[:500])
+        return []
+    results = save_svgs(svgs, output_dir=output_dir, name=name or prompt, style=style, color=color,
+                        size=None, limit=count)
+    if len(svgs) < count:
+        print(f"Warning: asked for {count} icons and {len(svgs)} came back.")
+    print(f"\n  BATCH COMPLETE: {len(results)}/{count} icons saved\n")
     return results
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate SVG icons using Gemini 3.1 Pro Preview"
+        description="Generate SVG icons with Claude, ChatGPT or the OpenAI API"
     )
     parser.add_argument("--prompt", "-p", type=str, help="Icon description")
     parser.add_argument("--name", "-n", type=str, help="Icon name (for filename)")
-    parser.add_argument("--style", "-s", choices=list(ICON_STYLES.keys()),
-                        help="Icon style")
+    parser.add_argument("--style", "-s", choices=list(ICON_STYLES.keys()), help="Icon style")
     parser.add_argument("--category", "-c", choices=list(ICON_CATEGORIES.keys()),
                         help="Icon category for context")
-    parser.add_argument("--color", type=str,
-                        help="Primary color (hex, e.g. #6366F1). Default: currentColor")
-    parser.add_argument("--size", type=int, default=24,
-                        help="Icon size in px (default: 24)")
-    parser.add_argument("--viewbox", type=int, default=24,
-                        help="SVG viewBox size (default: 24)")
+    parser.add_argument("--color", type=str, help="Primary color (hex, e.g. #6366F1). Default: currentColor")
+    parser.add_argument("--size", type=int, default=24, help="Icon size in px (default: 24)")
+    parser.add_argument("--viewbox", type=int, default=24, help="SVG viewBox size (default: 24)")
     parser.add_argument("--output", "-o", type=str, help="Output file path")
-    parser.add_argument("--output-dir", type=str, help="Output directory for batch")
-    parser.add_argument("--batch", type=int,
-                        help="Number of icon variants to generate")
-    parser.add_argument("--sizes", type=str,
-                        help="Comma-separated sizes (e.g. '16,24,32,48')")
-    parser.add_argument("--list-styles", action="store_true",
-                        help="List available icon styles")
-    parser.add_argument("--list-categories", action="store_true",
-                        help="List available icon categories")
+    parser.add_argument("--output-dir", type=str, help="Output directory for batch or sizes")
+    parser.add_argument("--batch", type=int, help="Number of icon variants to generate")
+    parser.add_argument("--sizes", type=str, help="Comma-separated sizes (e.g. '16,24,32,48')")
+    parser.add_argument("--svg-file", type=str,
+                        help="Finish SVG written elsewhere (a file, or a saved chat reply)")
+    parser.add_argument("--provider", choices=ai_providers.TEXT_PROVIDERS, default="auto",
+                        help="auto (default): openai if OPENAI_API_KEY is set, else claude")
+    parser.add_argument("--model", help="OpenAI text model (default: OPENAI_TEXT_MODEL or "
+                                        f"{ai_providers.DEFAULT_TEXT_MODEL})")
+    parser.add_argument("--list-styles", action="store_true", help="List available icon styles")
+    parser.add_argument("--list-categories", action="store_true", help="List available icon categories")
 
     args = parser.parse_args()
 
@@ -485,48 +384,62 @@ def main():
             print(f"  {cat}: {desc}")
         return
 
+    # The colour is written into the SVG, so it must be a plain colour value.
+    if args.color and not re.fullmatch(r"#[0-9A-Fa-f]{3,8}|[A-Za-z]{3,20}", args.color):
+        parser.error("--color takes a hex colour (#6366F1) or a colour name (teal)")
+
+    try:
+        sizes = [int(s.strip()) for s in args.sizes.split(",")] if args.sizes else None
+    except ValueError:
+        parser.error("--sizes takes whole numbers, e.g. 16,24,32")
+    output_dir = args.output_dir or ("./icons" if (args.batch or sizes) else None)
+
+    # Finish SVG that was written by Claude, ChatGPT or by hand.
+    if args.svg_file:
+        source = Path(args.svg_file)
+        if not source.is_file():
+            parser.error(f"--svg-file not found: {source}")
+        text = source.read_text(encoding="utf-8", errors="replace")
+        svgs = extract_svgs(text)
+        if not svgs:
+            print(f"No <svg> found in {source}")
+            sys.exit(1)
+        written = save_svgs(svgs, output_path=args.output, output_dir=output_dir,
+                            name=args.name or args.prompt or source.stem, style=args.style,
+                            color=args.color, size=args.size, sizes=sizes, limit=args.batch)
+        sys.exit(0 if written else 1)
+
     if not args.prompt and not args.name:
         parser.error("Either --prompt or --name is required")
-
     prompt = args.prompt or args.name
+    provider = ai_providers.resolve_provider(args.provider, keyless="claude")
 
-    # Multi-size mode
-    if args.sizes:
-        sizes = [int(s.strip()) for s in args.sizes.split(",")]
-        generated = generate_sizes(
-            prompt=prompt,
-            sizes=sizes,
-            style=args.style,
-            color=args.color,
-            output_dir=args.output_dir or "./icons",
-            name=args.name
-        )
-    # Batch mode
-    elif args.batch:
-        output_dir = args.output_dir or "./icons"
-        generated = generate_batch(
-            prompt=prompt,
-            count=args.batch,
-            output_dir=output_dir,
-            style=args.style,
-            color=args.color,
-            viewbox=args.viewbox,
-            name=args.name
-        )
-    # Single icon
+    if provider in ("claude", "chatgpt"):
+        brief = (build_batch_prompt(prompt, args.batch, args.style, args.color, args.viewbox) if args.batch
+                 else build_icon_prompt(prompt, args.style, args.category, args.name, args.color,
+                                        args.size, args.viewbox))
+        next_step = _next_step(args.name or prompt, args.color, sizes, args.output)
+        if provider == "chatgpt":
+            target = args.output or f"{_slug(args.name or prompt)}.svg"
+            ai_providers.write_chatgpt_prompt(brief, target, what="icon",
+                                              save_as="a text file (the whole reply is fine)")
+        else:
+            print("ICON BRIEF (for the assistant running this skill to draw the SVG itself):\n")
+            print(brief)
+        print("\nThen finish it (safety check, colour, sizes):")
+        print(f"  {next_step}")
+        return
+
+    if args.batch:
+        generated = generate_batch(prompt, args.batch, output_dir, style=args.style, color=args.color,
+                                   viewbox=args.viewbox, name=args.name, model=args.model)
     else:
-        generated = generate_icon(
-            prompt=prompt,
-            style=args.style,
-            category=args.category,
-            name=args.name,
-            color=args.color,
-            size=args.size,
-            output_path=args.output,
-            viewbox=args.viewbox
-        )
+        generated = generate_icon(prompt, style=args.style, category=args.category, name=args.name,
+                                  color=args.color, size=args.size, output_path=args.output,
+                                  viewbox=args.viewbox, model=args.model, sizes=sizes,
+                                  output_dir=output_dir)
 
-    # Exit 1 when nothing was generated; a partly generated batch or size set exits 0
+    # Exit 1 when nothing was generated; a partly generated batch exits 0
     if not generated:
         sys.exit(1)
 

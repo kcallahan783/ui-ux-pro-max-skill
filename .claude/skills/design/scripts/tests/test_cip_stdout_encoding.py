@@ -16,16 +16,9 @@ PNG = base64.b64decode(
 
 def _run(args, tmp_path):
     env = dict(os.environ)
-    # generate.py's load_env() reads .env files from the skill folder and from
-    # ~/.claude and never overrides a variable that is already set. Point the home
-    # directory at tmp_path and set the keys to empty strings (treated as unset)
-    # so no local key can be picked up and no request is ever made.
-    env.update({
-        "HOME": str(tmp_path),
-        "USERPROFILE": str(tmp_path),
-        "GEMINI_API_KEY": "",
-        "GOOGLE_API_KEY": "",
-    })
+    # An empty OPENAI_API_KEY counts as unset, so generate.py writes ChatGPT prompt
+    # files instead of calling the API and no request is ever made.
+    env["OPENAI_API_KEY"] = ""
     # PYTHONIOENCODING=cp1252 reproduces a Windows console/pipe on any platform.
     env.update({"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"})
     return subprocess.run(
@@ -56,14 +49,15 @@ def test_render_html_survives_non_utf8_stdout(tmp_path):
 
 
 def test_generate_logo_warning_survives_non_utf8_stdout(tmp_path):
-    # No --logo and no --no-logo-prompt: the script prints its emoji warning and
-    # reads EOF from stdin. It then stops (exit 1) before any network call because
-    # google-genai or the API key is missing, so this stays offline.
+    # No --logo and no --no-logo-prompt: the script prints its emoji warning, reads
+    # EOF from stdin (continue without a logo) and, with no API key, writes a
+    # ChatGPT prompt file instead of calling anything, so this stays offline.
     result = _run([CIP / "generate.py", "--brand", "Cafe"], tmp_path)
 
     assert "UnicodeEncodeError" not in result.stderr, result.stderr
     assert "No logo image provided" in result.stdout
-    assert result.returncode == 1
+    assert result.returncode == 0, result.stdout
+    assert list(tmp_path.glob("*.prompt.txt"))
 
 
 def test_search_brief_survives_non_utf8_stdout(tmp_path):

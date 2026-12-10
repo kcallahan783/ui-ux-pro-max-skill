@@ -1,6 +1,6 @@
 ---
 name: design
-description: "Comprehensive design skill: brand identity, design tokens, UI styling, logo generation (55 styles, Gemini, Atlas Cloud, MuAPI, or UberLLM AI), corporate identity program (50 deliverables, CIP mockups), HTML presentations (Chart.js), banner design (22 styles, social/ads/web/print), icon design (15 styles, SVG, Gemini 3.1 Pro), social photos (HTML→screenshot, multi-platform). Actions: design logo, create CIP, generate mockups, build slides, design banner, generate icon, create social photos, social media images, brand identity, design system. Platforms: Facebook, Twitter, LinkedIn, YouTube, Instagram, Pinterest, TikTok, Threads, Google Ads."
+description: "Comprehensive design skill: brand identity, design tokens, UI styling, logo generation (55 styles, ChatGPT/OpenAI or paste-ready ChatGPT prompts), corporate identity program (50 deliverables, CIP mockups via ChatGPT/OpenAI), HTML presentations (Chart.js), banner design (22 styles, social/ads/web/print), icon design (15 styles, SVG drawn by Claude, ChatGPT or OpenAI), social photos (HTML→screenshot, multi-platform). Actions: design logo, create CIP, generate mockups, build slides, design banner, generate icon, create social photos, social media images, brand identity, design system. Platforms: Facebook, Twitter, LinkedIn, YouTube, Instagram, Pinterest, TikTok, Threads, Google Ads."
 argument-hint: "[design-type] [context]"
 license: MIT
 metadata:
@@ -36,6 +36,7 @@ Unified design skill: brand, tokens, UI, logo, CIP, slides, banners, social phot
 | Banners, covers, headers | Banner (built-in) | `references/banner-sizes-and-styles.md` |
 | Social media images/photos | Social Photos (built-in) | `references/social-photos-design.md` |
 | SVG icons, icon sets | Icon (built-in) | `references/icon-design.md` |
+| Which AI generates, API keys | - | `references/ai-providers.md` |
 
 ## Script Paths
 
@@ -43,8 +44,9 @@ Script paths in this skill and its `references/` are relative to the directory t
 
 ## Logo Design (Built-in)
 
-55+ styles, 30 color palettes, 25 industry guides. Gemini Nano Banana, Atlas
-Cloud, MuAPI, and UberLLM image generation.
+55+ styles, 30 color palettes, 25 industry guides. Images come from ChatGPT: through
+the OpenAI API when `OPENAI_API_KEY` is set, otherwise as a prompt file to paste into the
+ChatGPT app. See `references/ai-providers.md`.
 
 ### Logo: Generate Design Brief
 
@@ -67,19 +69,20 @@ python3 scripts/logo/search.py "healthcare medical" --domain industry
 ```bash
 python3 scripts/logo/generate.py --brand "TechFlow" --style minimalist --industry tech
 python3 scripts/logo/generate.py --prompt "coffee shop vintage badge" --style vintage
-python3 scripts/logo/generate.py --brand "TechFlow" --provider atlas
-python3 scripts/logo/generate.py --brand "TechFlow" --provider muapi
-python3 scripts/logo/generate.py --brand "TechFlow" --provider muapi --muapi-model nano-banana-pro
-python3 scripts/logo/generate.py --brand "TechFlow" --provider uberllm
+python3 scripts/logo/generate.py --brand "TechFlow" --provider chatgpt   # prompt to paste into ChatGPT
+python3 scripts/logo/generate.py --brand "TechFlow" --provider openai --quality high
 ```
 
-**IMPORTANT:** When scripts fail, try to fix them directly.
+In `chatgpt` mode, show the user the `.prompt.txt` path and ask them to paste it into
+ChatGPT and save the image where the file says.
+
+**When a script fails,** report the error to the user. Do not edit the skill's scripts.
 
 After generation, **ALWAYS** ask user about HTML preview via `AskUserQuestion`. If yes, use the bundled `ui-ux-pro-max` skill for the gallery.
 
 ## CIP Design (Built-in)
 
-50+ deliverables, 20 styles, 20 industries. Gemini Nano Banana (Flash/Pro).
+50+ deliverables, 20 styles, 20 industries. ChatGPT/OpenAI, with the real logo sent as a reference image.
 
 ### CIP: Generate Brief
 
@@ -105,14 +108,14 @@ python3 scripts/cip/generate.py --brand "TopGroup" --logo /path/to/logo.png --de
 # Full CIP set
 python3 scripts/cip/generate.py --brand "TopGroup" --logo /path/to/logo.png --industry "consulting" --set
 
-# Pro model (4K text)
-python3 scripts/cip/generate.py --brand "TopGroup" --logo logo.png --deliverable "business card" --model pro
+# Prompts to paste into the ChatGPT app (attach the logo there)
+python3 scripts/cip/generate.py --brand "TopGroup" --logo logo.png --set --provider chatgpt
 
 # Without logo
 python3 scripts/cip/generate.py --brand "TechFlow" --deliverable "business card" --no-logo-prompt
 ```
 
-Models: `flash` (default, `gemini-2.5-flash-image`), `pro` (`gemini-3-pro-image`). Override the ids with `GEMINI_FLASH_IMAGE_MODEL` / `GEMINI_PRO_IMAGE_MODEL`.
+Provider: `--provider auto|chatgpt|openai`; `--model` and `--quality` tune API runs (`OPENAI_IMAGE_MODEL` changes the default model).
 
 ### CIP: Render HTML Presentation
 
@@ -187,7 +190,10 @@ Load `references/banner-sizes-and-styles.md` for complete sizes and styles refer
 
 ## Icon Design (Built-in)
 
-15 styles, 12 categories. Gemini 3.1 Pro Preview generates SVG text output.
+15 styles, 12 categories. SVG is text, so **you can draw the icon yourself**: with no
+`OPENAI_API_KEY` the script prints a brief; write the SVG from it, save it, and finish it
+with `--svg-file` (safety check, colour, sizes). `--provider openai` asks the OpenAI API;
+`--provider chatgpt` writes a prompt for the ChatGPT app.
 
 ### Icon: Generate Single Icon
 
@@ -203,10 +209,10 @@ python3 scripts/icon/generate.py --name "dashboard" --category navigation --styl
 python3 scripts/icon/generate.py --prompt "cloud upload" --batch 4 --output-dir ./icons
 ```
 
-### Icon: Multi-size Export
+### Icon: Finish an SVG (written by you, ChatGPT or by hand)
 
 ```bash
-python3 scripts/icon/generate.py --prompt "user profile" --sizes "16,24,32,48" --output-dir ./icons
+python3 scripts/icon/generate.py --svg-file gear.svg --name gear --color "#6366F1" --sizes "16,24,32,48" --output-dir ./icons
 ```
 
 ### Icon: Top Styles
@@ -221,7 +227,7 @@ python3 scripts/icon/generate.py --prompt "user profile" --sizes "16,24,32,48" -
 | flat | Material design, Google-style |
 | gradient | Modern brands, SaaS |
 
-**Model:** `gemini-3.1-pro-preview` — text-only output (SVG is XML text). No image generation API needed.
+**No image model needed:** SVG is XML text.
 
 ## Social Photos (Built-in)
 
@@ -290,13 +296,14 @@ Load `references/social-photos-design.md` for sizes, templates, best practices.
 | Script | Purpose |
 |--------|---------|
 | `scripts/logo/search.py` | Search logo styles, colors, industries |
-| `scripts/logo/generate.py` | Generate logos with Gemini AI |
+| `scripts/logo/generate.py` | Generate logos with ChatGPT/OpenAI, or a ChatGPT prompt |
 | `scripts/logo/core.py` | BM25 search engine for logo data |
 | `scripts/cip/search.py` | Search CIP deliverables, styles, industries |
-| `scripts/cip/generate.py` | Generate CIP mockups with Gemini |
+| `scripts/cip/generate.py` | Generate CIP mockups with ChatGPT/OpenAI, or ChatGPT prompts |
 | `scripts/cip/render-html.py` | Render HTML presentation from CIP mockups |
 | `scripts/cip/core.py` | BM25 search engine for CIP data |
-| `scripts/icon/generate.py` | Generate SVG icons with Gemini 3.1 Pro |
+| `scripts/icon/generate.py` | Icon briefs, OpenAI generation, `--svg-file` finishing |
+| `scripts/ai_providers.py` | Shared provider code (OpenAI API, ChatGPT prompt files) |
 
 ## Prerequisites
 
@@ -309,34 +316,9 @@ python3 --version || python --version
 
 ## Setup
 
-```bash
-export GEMINI_API_KEY="your-key"  # https://aistudio.google.com/apikey
-pip install google-genai pillow
-
-# Optional MuAPI provider (no extra Python package required)
-export MUAPI_API_KEY="your-key"
-
-# Optional UberLLM provider (no extra Python package required)
-export UBERLLM_API_KEY="your-key"  # https://uberllm.dev/signup
-```
-
-MuAPI uses the asynchronous model endpoint and prediction result API. See the
-[MuAPI API reference](https://muapi.ai/docs/api-reference) for authentication
-and the [nano-banana model contract](https://api.muapi.ai/api/v1/models/nano-banana)
-or [nano-banana-pro model contract](https://api.muapi.ai/api/v1/models/nano-banana-pro)
-for the current model-specific schemas. The logo generator supports both documented
-model slugs and sends their shared required `prompt` plus optional `aspect_ratio`
-fields; the Pro model also accepts an optional `resolution` field that this focused
-logo workflow leaves at the provider default.
-
-UberLLM uses the OpenAI-compatible `POST /v1/images/generations` route with
-`response_format: b64_json`, so the image comes back in the answer and nothing
-else is downloaded. The default model is `google/venice-nano-banana-2-lite`;
-`--uberllm-model` takes any image model id from
-`https://api.uberllm.dev/v1/models?type=image` (`GET /v1/models/<id>` shows the
-aspect ratios each model accepts). Live prices: https://uberllm.dev/models.
-
-> **Note for Windows:** Use `python` instead of `pip` where needed (e.g., `python -m pip install ...`).
+Nothing to install: the scripts use the Python standard library. No key is needed;
+without one, images come back as prompts for the ChatGPT app and icons are drawn by you.
+To generate directly, set `OPENAI_API_KEY` as described in `references/ai-providers.md`.
 
 ## Integration
 
